@@ -11,36 +11,57 @@ from delta.tables import DeltaTable
 # 1. Thiết lập Database Schema cho tầng Silver
 spark.sql("CREATE DATABASE IF NOT EXISTS spotify_silver")
 
-# 2. Đọc toàn bộ file JSON thô Bronze từ Workspace Files hoặc DBFS
-try:
-    bronze_path = "/Workspace/spotify_raw/personal_*.json"
-    df_raw = spark.read.option("multiline", "true").json(bronze_path)
-    print(f"📥 Đã đọc thành công dữ liệu Bronze từ: {bronze_path}")
-except Exception:
-    try:
-        bronze_path = "/tmp/spotify_raw/personal_*.json"
-        df_raw = spark.read.option("multiline", "true").json(bronze_path)
-        print(f"📥 Đã đọc thành công dữ liệu Bronze từ: {bronze_path}")
-    except Exception as e:
-        print(f"⚠️ Không đọc được dữ liệu Bronze từ Workspace/DBFS. Lỗi: {e}")
-        dbutils.notebook.exit("No raw data found")
+# Cấu hình đường dẫn AWS S3 Data Lake (External Location qua Unity Catalog)
+S3_BUCKET = "hung-spotify-pre"
+S3_BRONZE_PERSONAL = f"s3://{S3_BUCKET}/bronze/personal/"
+S3_BRONZE_ALBUMS = f"s3://{S3_BUCKET}/bronze/albums/"
 
-# 3. Đọc dữ liệu Album Catalog (Tracklist đầy đủ) nếu đã cào
+# 2. Đọc toàn bộ file JSON thô Bronze (Ưu tiên AWS S3 Data Lake, fallback sang Workspace/DBFS)
+df_raw = None
+bronze_sources = [
+    ("AWS S3 Data Lake", S3_BRONZE_PERSONAL, True),
+    ("Databricks Workspace", "/Workspace/spotify_raw/personal_*.json", False),
+    ("DBFS /tmp", "/tmp/spotify_raw/personal_*.json", False),
+]
+
+for source_name, path, is_s3_dir in bronze_sources:
+    try:
+        reader = spark.read.option("multiline", "true")
+        if is_s3_dir:
+            reader = reader.option("recursiveFileLookup", "true").option("pathGlobFilter", "*.json")
+        df_raw = reader.json(path)
+        print(f"📥 Đã đọc thành công dữ liệu Bronze từ [{source_name}]: {path}")
+        break
+    except Exception as e:
+        print(f"ℹ️ Bỏ qua nguồn [{source_name}] ({path}): {e}")
+
+if df_raw is None:
+    print("⚠️ Không đọc được dữ liệu Bronze từ bất kỳ nguồn nào.")
+    dbutils.notebook.exit("No raw data found")
+
+# 3. Đọc dữ liệu Album Catalog (Tracklist đầy đủ) nếu đã cào (Ưu tiên AWS S3)
 has_album_catalog = False
 df_albums_raw = None
-try:
-    album_catalog_path = "/Workspace/spotify_raw/album_catalog_*.json"
-    df_albums_raw = spark.read.option("multiline", "true").json(album_catalog_path)
-    has_album_catalog = True
-    print(f"📥 Đã đọc thành công Album Catalog từ: {album_catalog_path}")
-except Exception:
+album_sources = [
+    ("AWS S3 Data Lake", S3_BRONZE_ALBUMS, True),
+    ("Databricks Workspace", "/Workspace/spotify_raw/album_catalog_*.json", False),
+    ("DBFS /tmp", "/tmp/spotify_raw/album_catalog_*.json", False),
+]
+
+for source_name, path, is_s3_dir in album_sources:
     try:
-        album_catalog_path = "/tmp/spotify_raw/album_catalog_*.json"
-        df_albums_raw = spark.read.option("multiline", "true").json(album_catalog_path)
+        reader = spark.read.option("multiline", "true")
+        if is_s3_dir:
+            reader = reader.option("recursiveFileLookup", "true").option("pathGlobFilter", "*.json")
+        df_albums_raw = reader.json(path)
         has_album_catalog = True
-        print(f"📥 Đã đọc thành công Album Catalog từ: {album_catalog_path}")
+        print(f"📥 Đã đọc thành công Album Catalog từ [{source_name}]: {path}")
+        break
     except Exception:
-        print("ℹ️ Chưa có file Album Catalog, sử dụng dữ liệu album từ lịch sử nghe.")
+        continue
+
+if not has_album_catalog:
+    print("ℹ️ Chưa có file Album Catalog, sử dụng dữ liệu album từ lịch sử nghe.")
 
 # 4. Unnest mảng 'items' từ lịch sử nghe cá nhân và CACHE vào RAM
 df_exploded = df_raw.select(

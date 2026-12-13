@@ -27,6 +27,11 @@ REFRESH_TOKEN = os.getenv("SPOTIFY_REFRESH_TOKEN")
 DATABRICKS_HOST = os.getenv("DATABRICKS_HOST")
 DATABRICKS_TOKEN = os.getenv("DATABRICKS_TOKEN")
 
+AWS_ACCESS_KEY_ID = os.getenv("AWS_ACCESS_KEY_ID")
+AWS_SECRET_ACCESS_KEY = os.getenv("AWS_SECRET_ACCESS_KEY")
+AWS_REGION = os.getenv("AWS_REGION", "us-east-1")
+AWS_S3_BUCKET = os.getenv("AWS_S3_BUCKET")
+
 
 def get_spotify_access_token():
     """Lấy Client Credentials Access Token để truy vấn catalog album công khai mà không bị 403."""
@@ -151,6 +156,36 @@ def upload_to_databricks_workspace(data_json, target_path):
         print(f"❌ Lỗi ghi file Album vào Databricks ({response.status_code}): {response.text}")
 
 
+def upload_to_s3(data_json, s3_key):
+    """Đẩy file Album Catalog JSON lên AWS S3 Data Lake (Bronze Layer)."""
+    if not AWS_S3_BUCKET or not AWS_ACCESS_KEY_ID or not AWS_SECRET_ACCESS_KEY:
+        print("ℹ️ Chưa cấu hình AWS S3. Bỏ qua đẩy Album Catalog lên S3.")
+        return
+
+    try:
+        import boto3
+        from botocore.exceptions import ClientError
+
+        s3_client = boto3.client(
+            "s3",
+            aws_access_key_id=AWS_ACCESS_KEY_ID,
+            aws_secret_access_key=AWS_SECRET_ACCESS_KEY,
+            region_name=AWS_REGION,
+        )
+        json_bytes = json.dumps(data_json, ensure_ascii=False, indent=2).encode("utf-8")
+        s3_client.put_object(
+            Bucket=AWS_S3_BUCKET,
+            Key=s3_key,
+            Body=json_bytes,
+            ContentType="application/json; charset=utf-8",
+        )
+        print(f"☁️ [SUCCESS] Đã tải Album Catalog lên AWS S3: s3://{AWS_S3_BUCKET}/{s3_key}")
+    except ClientError as e:
+        print(f"❌ Lỗi AWS S3 ({e.response['Error']['Code']}): {e.response['Error']['Message']}")
+    except Exception as e:
+        print(f"❌ Lỗi đẩy Album Catalog lên S3: {e}")
+
+
 def main():
     print("🚀 Bắt đầu quy trình cào toàn bộ Album & Tracklist chứa bài hát...")
     token = get_spotify_access_token()
@@ -187,6 +222,10 @@ def main():
     # Đẩy lên Databricks
     target_path = f"/Workspace/spotify_raw/album_catalog_{batch_id}.json"
     upload_to_databricks_workspace(payload, target_path)
+
+    # Đẩy lên AWS S3 Data Lake
+    s3_key = f"bronze/albums/album_catalog_{batch_id}.json"
+    upload_to_s3(payload, s3_key)
 
 
 if __name__ == "__main__":
