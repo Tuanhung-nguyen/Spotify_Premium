@@ -1,10 +1,7 @@
-name: Spotify Personal Ingestion Pipeline
+name: Spotify Personal Ingestion Pipeline (Manual Backup)
 
 on:
-  schedule:
-    # Chạy tự động ngầm mỗi 6 tiếng một lần (lúc 00:00, 06:00, 12:00, 18:00 UTC)
-    - cron: '0 */6 * * *'
-  # Cho phép bấm nút "Run workflow" thủ công trên giao diện GitHub Actions bất cứ lúc nào
+  # Lịch chạy tự động đã chuyển sang AWS EventBridge + Lambda; giữ workflow_dispatch để chạy tay dự phòng
   workflow_dispatch:
 
 jobs:
