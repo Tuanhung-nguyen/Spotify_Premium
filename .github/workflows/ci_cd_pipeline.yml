@@ -90,6 +90,7 @@ jobs:
           import json
           import os
           import sys
+          import urllib.parse
           import urllib.request
 
           host = os.environ["DATABRICKS_HOST"].strip().rstrip("/")
@@ -99,19 +100,38 @@ jobs:
               "Content-Type": "application/json",
           }
 
-          req = urllib.request.Request(f"{host}/api/2.0/repos", headers=headers, method="GET")
-          with urllib.request.urlopen(req, timeout=20) as resp:
-              repos = json.loads(resp.read().decode("utf-8")).get("repos", [])
+          def api_get(path):
+              req = urllib.request.Request(f"{host}{path}", headers=headers, method="GET")
+              with urllib.request.urlopen(req, timeout=20) as resp:
+                  return json.loads(resp.read().decode("utf-8"))
 
+          # 1. Thử tìm trong Legacy Repos API
+          repos = api_get("/api/2.0/repos").get("repos", [])
           target_repo = next(
               (r for r in repos if "Spotify_Premium" in r.get("url", "") or "Spotify_Premium" in r.get("path", "")),
               None,
           )
-          if not target_repo:
-              print("Không tìm thấy Repo Spotify_Premium trên Databricks Workspace.")
+          repo_id = target_repo["id"] if target_repo else None
+
+          # 2. Nếu là Git Folder nằm trong /Users/<email>/Spotify_Premium, quét qua Workspace List API
+          if not repo_id:
+              users = api_get("/api/2.0/workspace/list?path=/Users").get("objects", [])
+              for u in users:
+                  if u.get("object_type") != "DIRECTORY":
+                      continue
+                  encoded_path = urllib.parse.quote(u["path"], safe="/")
+                  items = api_get(f"/api/2.0/workspace/list?path={encoded_path}").get("objects", [])
+                  for item in items:
+                      if item.get("directory_info", {}).get("is_git_folder") and "Spotify_Premium" in item.get("path", ""):
+                          repo_id = item["object_id"]
+                          break
+                  if repo_id:
+                      break
+
+          if not repo_id:
+              print("Không tìm thấy Repo/Git Folder Spotify_Premium trên Databricks Workspace.")
               sys.exit(1)
 
-          repo_id = target_repo["id"]
           patch_data = json.dumps({"branch": "main"}).encode("utf-8")
           patch_req = urllib.request.Request(
               f"{host}/api/2.0/repos/{repo_id}",
@@ -121,5 +141,5 @@ jobs:
           )
           with urllib.request.urlopen(patch_req, timeout=30) as resp:
               updated = json.loads(resp.read().decode("utf-8"))
-              print(f"Đã sync Databricks Repo {updated.get('path')} -> commit {updated.get('head_commit_id')}")
+              print(f"Đã sync Databricks Git Folder (id={repo_id}) -> commit {updated.get('head_commit_id')}")
           EOF
