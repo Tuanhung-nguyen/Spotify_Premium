@@ -19,7 +19,10 @@ import urllib.parse
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8")
 
+from dotenv import load_dotenv
 from src.databricks_client import DatabricksLakehouseClient
+
+load_dotenv()
 
 PORT = 5000
 DATA_DIR = os.path.join(os.path.dirname(__file__), "data", "bronze_spotify_raw")
@@ -601,17 +604,63 @@ def load_from_local_bronze():
     }
 
 
+def load_from_s3_gold_snapshot():
+    """Đọc file Gold Serving Snapshot từ AWS S3 (mở Dashboard tức thì ~0.2s, không cần bật Databricks)."""
+    bucket = os.getenv("AWS_S3_BUCKET", "").strip()
+    access_key = os.getenv("AWS_ACCESS_KEY_ID", "").strip()
+    secret_key = os.getenv("AWS_SECRET_ACCESS_KEY", "").strip()
+    region = os.getenv("AWS_REGION", "us-east-1").strip()
+    snapshot_key = os.getenv("AWS_S3_GOLD_SNAPSHOT_KEY", "gold/serving/dashboard_snapshot.json").strip()
+
+    if not bucket or not access_key or not secret_key:
+        return None
+
+    try:
+        import boto3
+        from botocore.exceptions import ClientError
+
+        s3_client = boto3.client(
+            "s3",
+            aws_access_key_id=access_key,
+            aws_secret_access_key=secret_key,
+            region_name=region,
+        )
+        obj = s3_client.get_object(Bucket=bucket, Key=snapshot_key)
+        raw_bytes = obj["Body"].read()
+        data = json.loads(raw_bytes.decode("utf-8"))
+        print(
+            f"☁️ [AWS S3 Gold Serving] Nạp tức thì {data.get('total_streams', 0)} streams, "
+            f"{data.get('unique_tracks', 0)} tracks từ s3://{bucket}/{snapshot_key}"
+        )
+        return data
+    except ClientError as e:
+        err_code = e.response.get("Error", {}).get("Code", "")
+        if err_code in ("NoSuchKey", "404"):
+            print(f"ℹ️ Chưa có file Gold Snapshot tại s3://{bucket}/{snapshot_key}. Chuyển sang nguồn tiếp theo.")
+        else:
+            print(f"⚠️ Lỗi đọc AWS S3 Gold Snapshot ({err_code}): {e}")
+        return None
+    except Exception as e:
+        print(f"⚠️ Ngoại lệ khi đọc AWS S3 Gold Snapshot: {e}")
+        return None
+
+
 def get_dashboard_data(force_refresh=False):
-    """Lấy dữ liệu cho Dashboard: Ưu tiên Databricks Lakehouse, fallback sang Local JSON."""
+    """Lấy dữ liệu cho Dashboard: Ưu tiên 1. AWS S3 Gold Snapshot -> 2. Databricks SQL -> 3. Local Bronze JSON."""
     now = time.time()
     if not force_refresh and CACHE_STATE["data"] and (now - CACHE_STATE["cached_at"]) < CACHE_STATE["ttl_seconds"]:
         return CACHE_STATE["data"]
 
-    client = DatabricksLakehouseClient()
-    data = None
-    if client.is_configured():
-        data = load_from_databricks_lakehouse(client)
+    # 1. Ưu tiên đọc từ AWS S3 Gold Serving Snapshot (Always-on, < 0.2s, không cần bật Databricks)
+    data = load_from_s3_gold_snapshot()
 
+    # 2. Fallback sang Databricks Lakehouse Serverless SQL nếu chưa có snapshot trên S3
+    if not data:
+        client = DatabricksLakehouseClient()
+        if client.is_configured():
+            data = load_from_databricks_lakehouse(client)
+
+    # 3. Fallback cuối cùng sang Local Bronze JSON khi offline
     if not data:
         print("📁 Sử dụng nguồn dữ liệu Local Bronze JSON dự phòng.")
         data = load_from_local_bronze()

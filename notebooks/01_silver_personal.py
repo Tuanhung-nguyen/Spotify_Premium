@@ -269,3 +269,29 @@ else:
     print("🔄 Đã MERGE INTO: fact_streams")
 
 print("🎉 Hoàn tất xử lý Silver Layer với đầy đủ Album Catalog và Danh sách bài hát chưa nghe!")
+
+# COMMAND ----------
+
+# DBTITLE 1,07. Xuất bản sao Delta Lake tầng Silver ra AWS S3 (Parquet + _delta_log)
+S3_SILVER_ROOT = f"s3://{S3_BUCKET}/silver"
+silver_tables = [
+    "dim_albums",
+    "dim_tracks",
+    "dim_artists",
+    "bridge_track_artists",
+    "fact_streams",
+]
+
+for tbl in silver_tables:
+    target_s3_path = f"{S3_SILVER_ROOT}/{tbl}"
+    try:
+        (
+            spark.table(f"spotify_silver.{tbl}")
+            .write.format("delta")
+            .mode("overwrite")
+            .option("overwriteSchema", "true")
+            .save(target_s3_path)
+        )
+        print(f"☁️ Đã xuất Silver Delta Table ra S3: {target_s3_path}")
+    except Exception as e:
+        print(f"⚠️ Không thể xuất {tbl} ra S3 ({target_s3_path}): {e}")

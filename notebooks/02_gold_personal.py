@@ -127,3 +127,29 @@ LEFT JOIN album_artists ar ON a.album_id = ar.album_id
 print("✅ Đã cập nhật bảng Gold Vật lý: agg_album_metrics (Tiến độ Album & Bài chưa nghe)")
 
 print("🎉 Hoàn tất tính toán các Bảng Vật Lý Tầng Gold (Cumulative Aggregation Tables)!")
+
+# COMMAND ----------
+
+# DBTITLE 1,06. Xuất các bảng Delta Lake tầng Gold ra AWS S3 (gold/tables/)
+S3_GOLD_TABLES_ROOT = "s3://hung-spotify-pre/gold/tables"
+gold_tables = [
+    "agg_track_metrics",
+    "agg_artist_metrics",
+    "agg_listening_schedule",
+    "agg_album_metrics",
+]
+
+for tbl in gold_tables:
+    target_s3_path = f"{S3_GOLD_TABLES_ROOT}/{tbl}"
+    try:
+        (
+            spark.table(f"spotify_gold.{tbl}")
+            .write.format("delta")
+            .mode("overwrite")
+            .option("overwriteSchema", "true")
+            .save(target_s3_path)
+        )
+        print(f"☁️ Đã xuất Gold Delta Table ra S3: {target_s3_path}")
+    except Exception as e:
+        print(f"⚠️ Không thể xuất {tbl} ra S3 ({target_s3_path}): {e}")
+

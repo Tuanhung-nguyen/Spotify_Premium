@@ -48,9 +48,12 @@ function renderAllViews(data) {
   if (statusPill && statusText && modeTag) {
     if (data.is_live) {
       statusPill.className = "lakehouse-status-pill live";
-      statusText.textContent = "Databricks Lakehouse";
+      statusText.textContent =
+        data.data_source === "s3_gold_snapshot"
+          ? "AWS S3 Gold Lakehouse"
+          : "Databricks Lakehouse";
       modeTag.textContent = "LIVE";
-      statusPill.title = `Dữ liệu thời gian thực từ ${data.warehouse_name || "Databricks SQL Warehouse"}`;
+      statusPill.title = `Dữ liệu từ ${data.warehouse_name || "Databricks SQL Warehouse"}`;
     } else {
       statusPill.className = "lakehouse-status-pill offline";
       statusText.textContent = "Local Bronze JSON";
